@@ -17,16 +17,20 @@ import { MetroStationRuntimeInfo } from './metroSystem';
 import { TextureLibrary } from './textures';
 import {
   applyClothWindShader,
+  type ArchetypeStyleId,
   createEnemyCarbineVisual,
   disposeEnemyCarbineVisual,
   EnemyCarbineVisual,
   EnemyWeaponClass,
   EnemyWeaponState,
   evaluateReloadChoreography,
+  getArchetypeForClass,
   getEnemyWeaponClassProfile,
   getEnemyWeaponIdForClass,
   getSharedHumanGeometries,
+  isMakeHumanPoolReady,
   MuzzleFlashLightPool,
+  pickMakeHumanBody,
   setEnemyCarbineMagOffset,
   setEnemyWeaponPumpStroke,
   triggerEnemyCarbineFlash,
@@ -145,6 +149,10 @@ export interface PedAgent {
   ledTarget: number;
   lastShotElapsed: number;
   hadFireLos: boolean;
+  bodyId?: string;
+  heightM?: number;
+  eyeHeightM?: number;
+  archetypeStyle?: ArchetypeStyleId;
 }
 
 export interface PedPlayerContext {
@@ -526,6 +534,12 @@ export function buildPedestrianSystem(
         civClass === 'transit_guard' ||
         civClass === 'gang_member';
       const isRude = civClass !== 'transit_guard' && civClass !== 'gang_member' && rng() < 0.15;
+      const mhEntry = isMakeHumanPoolReady()
+        ? pickMakeHumanBody(nextId, {
+            preferGender: civClass === 'transit_guard' ? 'male' : undefined,
+            preferSturdy: civClass === 'transit_guard' || civClass === 'gang_member',
+          })
+        : null;
       return {
         id: `ped_${nextId++}`,
         role,
@@ -563,7 +577,7 @@ export function buildPedestrianSystem(
             : 1.25 + rng() * 0.48,
         stridePhase: rng() * Math.PI * 2,
         idlePhase: rng() * Math.PI * 2,
-        heightScale: hMin + rng() * (hMax - hMin),
+        heightScale: mhEntry ? mhEntry.heightM / 1.72 : hMin + rng() * (hMax - hMin),
         buildScale: pal.buildScale * (0.94 + rng() * 0.12),
         hasProp: rng() < pal.hasPropChance,
         hasScarf:
@@ -621,6 +635,10 @@ export function buildPedestrianSystem(
         ledTarget: 0,
         lastShotElapsed: -99,
         hadFireLos: false,
+        bodyId: mhEntry?.bodyId,
+        heightM: mhEntry?.heightM,
+        eyeHeightM: mhEntry?.eyeHeightM,
+        archetypeStyle: civClass === 'transit_guard' ? 'police' : 'gang',
       };
     };
 
@@ -784,6 +802,7 @@ export function buildPedestrianSystem(
             ? 'brute'
             : 'gang';
         ag.weaponId = getEnemyWeaponIdForClass(ag.weaponClass);
+        ag.archetypeStyle = getArchetypeForClass(ag.weaponClass);
         ag.ammoInMag = getSharedWeaponSpec(ag.weaponId).magazineSize;
         ag.formOffX = Math.cos(angle) * rad;
         ag.formOffZ = Math.sin(angle) * rad;
@@ -2676,19 +2695,24 @@ export function buildPedestrianSystem(
           _lShPos.set(bodyX - rightTX * armOff, shoulderY, bodyZ - rightTZ * armOff);
           _lHandBasePos.set(lHandX, lHandY, lHandZ);
 
+          const hg = gv?.carbine.handguardLocalPos;
+          const baseHandguardX = hg ? hg.x : 0.0;
+          const baseHandguardY = hg ? hg.y : 0.002;
           const baseHandguardZ =
             ag.weaponId === 'pump_shotgun' && gv
-              ? gv.carbine.pumpForendRestZ - gv.carbine.pumpStroke * 0.098
-              : 0.265;
+              ? gv.carbine.pumpForendRestZ - gv.carbine.pumpStroke * 0.102
+              : hg
+              ? hg.z
+              : 0.258;
           if (relW > 0.02) {
             _tmpOffset.set(
-              THREE.MathUtils.lerp(0.0, -_relHandLocal.x, relW),
-              THREE.MathUtils.lerp(0.002, _relHandLocal.y, relW),
+              THREE.MathUtils.lerp(baseHandguardX, -_relHandLocal.x, relW),
+              THREE.MathUtils.lerp(baseHandguardY, _relHandLocal.y, relW),
               THREE.MathUtils.lerp(baseHandguardZ, _relHandLocal.z, relW)
             );
           } else {
             // Anchored directly beneath the carbine handguard or live sliding shotgun pump forend
-            _tmpOffset.set(0.0, 0.002, baseHandguardZ);
+            _tmpOffset.set(baseHandguardX, baseHandguardY, baseHandguardZ);
           }
           _tmpOffset.multiplyScalar(0.95).applyQuaternion(_gunQuat).add(_gunPos);
           _lHandTarget.copy(_lHandBasePos).lerp(_tmpOffset, suppW);
@@ -2747,7 +2771,17 @@ export function buildPedestrianSystem(
           gv.carbine.root.visible = true;
           gv.carbine.root.position.copy(_gunPos);
           gv.carbine.root.quaternion.copy(_gunQuat);
-          updateEnemyCarbineVisual(gv.carbine, safeDt, elapsed, ag.ledTarget, ag.idlePhase);
+          const wSpecReload = ag.weaponState === 'reload' ? getSharedWeaponSpec(ag.weaponId).reloadSec : 1;
+          const relProg = ag.weaponState === 'reload' ? 1.0 - ag.reloadTimer / wSpecReload : 0;
+          updateEnemyCarbineVisual(
+            gv.carbine,
+            safeDt,
+            elapsed,
+            ag.ledTarget,
+            ag.idlePhase,
+            ag.weaponState === 'reload',
+            relProg
+          );
 
           const crew = crews[ag.crewIdx];
           if (ag.alertBannerTimer > 0 && crew?.state === 'alert') {

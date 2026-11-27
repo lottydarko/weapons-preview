@@ -4,12 +4,16 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import {
   applyHumanPose,
   applyWeaponHoldPose,
+  type ArchetypeStyleId,
   attachWeaponToHumanRig,
   createRiggedHuman,
   disposeEnemyCarbineVisual,
+  getArchetypeForClass,
   getEnemyWeaponIdForClass,
   getNpcWeaponMuzzleWorld,
+  isMakeHumanPoolReady,
   MuzzleFlashLightPool,
+  preloadMakeHumanPool,
   type EnemyWeaponClass,
   type EnemyWeaponState,
   type HumanRig,
@@ -20,6 +24,7 @@ import {
   createSharedWeaponMesh,
   fireSharedWeapon,
   getSharedWeaponSpec,
+  type NormalizedKitWeaponRig,
   SHARED_WEAPON_IDS,
   SharedWeaponFxPool,
   type SharedWeaponId,
@@ -29,7 +34,7 @@ import type { CollisionWorld } from './shims/mapData';
 import type { FpsRayTarget } from './shims/fpsBridge';
 import { createPreviewTextureLibrary } from './shims/textures';
 
-type PreviewMode = 'arsenal' | 'fps' | 'lineup' | 'crowd40';
+type PreviewMode = 'arsenal' | 'archetypes' | 'fps' | 'lineup' | 'crowd40';
 type LocomotionMode = 'stand' | 'walk' | 'run';
 type LightingMode = 'day' | 'night';
 
@@ -37,6 +42,7 @@ interface ArmedActor {
   rig: HumanRig;
   weaponRig: NpcWeaponRig;
   weaponId: SharedWeaponId;
+  archetype: ArchetypeStyleId;
   fixedState?: EnemyWeaponState;
   phase: number;
   baseX: number;
@@ -143,11 +149,13 @@ const benchLeg = new THREE.Mesh(
 );
 benchLeg.position.y = 0.44;
 benchGroup.add(benchLeg);
+const benchSamples: Array<{ weaponId: SharedWeaponId; kitRig?: NormalizedKitWeaponRig }> = [];
 SHARED_WEAPON_IDS.forEach((wid, idx) => {
-  const sample = createSharedWeaponMesh(0.95, wid);
+  const sample = createSharedWeaponMesh(0.95, wid, { variant: 'player', disableInternalLights: true });
   sample.position.set(-0.18, 0.99, (idx - 1) * 0.38);
   sample.rotation.y = Math.PI * 0.5;
   benchGroup.add(sample);
+  benchSamples.push({ weaponId: wid, kitRig: sample.userData.kitRig as NormalizedKitWeaponRig | undefined });
 });
 scene.add(benchGroup);
 
@@ -265,19 +273,23 @@ function spawnActor(
   enemyClass: EnemyWeaponClass,
   x: number,
   z: number,
-  fixedState?: EnemyWeaponState
+  fixedState?: EnemyWeaponState,
+  archetypeOverride?: ArchetypeStyleId,
+  weaponIdOverride?: SharedWeaponId
 ): ArmedActor {
-  const rig = createRiggedHuman(variantIdx, textures, outfit, 'none');
+  const archetype = archetypeOverride ?? getArchetypeForClass(enemyClass);
+  const rig = createRiggedHuman(variantIdx, textures, outfit, 'none', { archetype });
   rig.root.position.set(x, 0, z);
-  const weaponId = getEnemyWeaponIdForClass(enemyClass);
+  const weaponId = weaponIdOverride ?? getEnemyWeaponIdForClass(enemyClass);
   const spec = getSharedWeaponSpec(weaponId);
-  const weaponRig = attachWeaponToHumanRig(rig, enemyClass, 0.95);
+  const weaponRig = attachWeaponToHumanRig(rig, enemyClass, 0.95, weaponId, archetype);
   actorGroup.add(rig.root);
 
   return {
     rig,
     weaponRig,
     weaponId,
+    archetype,
     fixedState,
     phase: variantIdx * 1.13,
     baseX: x,
@@ -315,30 +327,39 @@ function rebuildScene(mode: PreviewMode): void {
     if (mode === 'arsenal') {
       benchGroup.visible = true;
       // All 3 enemy variations via data-driven ENEMY_CLASS_WEAPON_TABLE, firing live with red LED at fire!
-      // Guard -> Service Carbine | Mob Enforcer -> Full-Auto Carbine | Heavy -> Pump Shotgun
-      actors.push(spawnActor(2, 'transit_security', 'guard', -2.0, 0.0, 'fire'));
-      actors.push(spawnActor(4, 'leather_biker', 'enforcer', 0.0, 0.0, 'fire'));
-      actors.push(spawnActor(6, 'soviet_soldier', 'heavy', 2.0, 0.0, 'fire'));
+      // Police -> AK-74M Service Carbine | Mob Enforcer -> PP-41 Drum SMG | Heavy -> VX-9 Pump Shotgun
+      actors.push(spawnActor(2, 'transit_security', 'police', -2.0, 0.0, 'fire', 'police'));
+      actors.push(spawnActor(4, 'tailored_blazer', 'mob_enforcer', 0.0, 0.0, 'fire', 'mob'));
+      actors.push(spawnActor(6, 'soviet_soldier', 'heavy', 2.0, 0.0, 'fire', 'gang'));
       camera.position.set(0.2, 1.85, 5.2);
       controls.target.set(0.0, 1.25, 0.0);
+    } else if (mode === 'archetypes') {
+      benchGroup.visible = true;
+      // 4 contrasting data-driven Archetype Styles side-by-side cycling Patrol -> Draw -> Aim -> Fire -> Low-Ready -> Reload
+      actors.push(spawnActor(10, 'transit_security', 'police', -2.7, 0.0, undefined, 'police', 'service_carbine'));
+      actors.push(spawnActor(14, 'tailored_blazer', 'mob_enforcer', -0.9, 0.0, undefined, 'mob', 'full_auto_carbine'));
+      actors.push(spawnActor(18, 'trench_coat', 'sleuth', 0.9, 0.0, undefined, 'undercover', 'service_carbine'));
+      actors.push(spawnActor(22, 'gang_2059', 'gang', 2.7, 0.0, undefined, 'gang', 'full_auto_carbine'));
+      camera.position.set(0.0, 1.9, 6.2);
+      controls.target.set(0.0, 1.22, 0.0);
     } else if (mode === 'lineup') {
       benchGroup.visible = true;
-      actors.push(spawnActor(1, 'gang_2059', 'gang', -2.7, 0.0, 'patrol'));
-      actors.push(spawnActor(2, 'transit_security', 'guard', -0.9, 0.0, 'aim'));
-      actors.push(spawnActor(3, 'soviet_soldier', 'soldier', 0.9, 0.0, 'fire'));
-      actors.push(spawnActor(4, 'leather_biker', 'enforcer', 2.7, 0.0, 'reload'));
+      actors.push(spawnActor(1, 'gang_2059', 'gang', -2.7, 0.0, 'patrol', 'gang'));
+      actors.push(spawnActor(2, 'transit_security', 'police', -0.9, 0.0, 'aim', 'police'));
+      actors.push(spawnActor(3, 'soviet_soldier', 'heavy', 0.9, 0.0, 'fire', 'gang'));
+      actors.push(spawnActor(4, 'tailored_blazer', 'mob_enforcer', 2.7, 0.0, 'reload', 'mob'));
       camera.position.set(0.0, 1.95, 6.4);
       controls.target.set(0.0, 1.25, 0.0);
     } else {
       benchGroup.visible = false;
-      // 40 armed enemies distributed across ALL THREE variations via ENEMY_CLASS_WEAPON_TABLE
-      const classes: EnemyWeaponClass[] = ['guard', 'enforcer', 'heavy', 'soldier', 'enforcer', 'brute'];
+      // 40 armed enemies distributed across ALL THREE weapons & ALL FOUR archetypes
+      const classes: EnemyWeaponClass[] = ['police', 'mob_enforcer', 'heavy', 'sleuth', 'gang', 'brute'];
       const outfits: OutfitStyleType[] = [
         'transit_security',
-        'leather_biker',
+        'tailored_blazer',
         'soviet_soldier',
+        'trench_coat',
         'gang_2059',
-        'hoodie_parka',
         'leather_biker',
       ];
       let idx = 0;
@@ -358,18 +379,19 @@ function rebuildScene(mode: PreviewMode): void {
   syncUi();
 }
 
-// --- MINIMAL TACTICAL CONTROL BAR ---
+// --- MINIMAL TACTICAL CONTROL BAR (NO backdrop-blur over WebGL) ---
 const ui = document.createElement('div');
 ui.className =
   'fixed top-3 left-3 right-3 pointer-events-none flex flex-wrap items-start justify-between gap-2 z-10';
 ui.innerHTML = `
-  <div class="pointer-events-auto bg-zinc-950/85 backdrop-blur-md border border-zinc-800 rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
-    <span class="font-semibold tracking-wider uppercase text-zinc-200 mr-1">Shared Arsenal</span>
+  <div class="pointer-events-auto bg-zinc-950/90 border border-zinc-800 rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+    <span class="font-semibold tracking-wider uppercase text-zinc-200 mr-1">Arsenal Preview</span>
     <div class="h-4 w-px bg-zinc-800"></div>
-    <button data-mode="arsenal" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">3 Enemy Variations (Fire)</button>
+    <button data-mode="arsenal" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">3 Weapons (Fire)</button>
+    <button data-mode="archetypes" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">4 Archetypes Drill</button>
     <button data-mode="fps" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">Player View (1/2/3)</button>
     <button data-mode="lineup" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">4-State Lineup</button>
-    <button data-mode="crowd40" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">40 Armed NPCs (All 3)</button>
+    <button data-mode="crowd40" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">40 Armed NPCs</button>
     <div class="h-4 w-px bg-zinc-800"></div>
     <button data-light="day" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">Day</button>
     <button data-light="night" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">Night</button>
@@ -378,10 +400,10 @@ ui.innerHTML = `
     <button data-loco="walk" class="px-2 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">Walk</button>
     <button data-loco="run" class="px-2 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">Run</button>
   </div>
-  <div id="fps-bar" class="pointer-events-auto hidden bg-zinc-950/85 backdrop-blur-md border border-zinc-800 rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
-    <button data-wep="service_carbine" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">[1] Carbine</button>
-    <button data-wep="full_auto_carbine" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">[2] Full-Auto</button>
-    <button data-wep="pump_shotgun" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">[3] Pump Shotgun</button>
+  <div id="fps-bar" class="pointer-events-auto hidden bg-zinc-950/90 border border-zinc-800 rounded-md px-3.5 py-2.5 flex flex-wrap items-center gap-2 text-xs">
+    <button data-wep="service_carbine" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">[1] AK-74M</button>
+    <button data-wep="full_auto_carbine" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">[2] PP-41 Drum</button>
+    <button data-wep="pump_shotgun" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">[3] VX-9 Pump</button>
     <button id="fps-fire-btn" class="px-2.5 py-1 rounded bg-red-700 hover:bg-red-600 text-white font-medium transition">Fire</button>
     <button id="fps-reload-btn" class="px-2.5 py-1 rounded border border-zinc-700 hover:bg-zinc-800 transition">Reload (R)</button>
     <span id="fps-ammo" class="font-mono text-zinc-200 ml-1">30/30</span>
@@ -502,6 +524,13 @@ let frameSmoothedMs = 0;
 applyLighting('day');
 rebuildScene('arsenal');
 
+// Preload all 44 MakeHuman GLBs and automatically upgrade actors once ready
+preloadMakeHumanPool().then(() => {
+  if (isMakeHumanPoolReady() && previewMode !== 'fps') {
+    rebuildScene(previewMode);
+  }
+});
+
 function stepActorFireLogic(a: ArmedActor, dt: number, wantFire: boolean): { fired: boolean; reloading: boolean; reloadProgress?: number } {
   const spec = getSharedWeaponSpec(a.weaponId);
   if (a.reloadTimer > 0) {
@@ -558,6 +587,18 @@ function animate(): void {
   muzzleLightPool.update(dt);
   fxPool.update(dt);
 
+  if (benchGroup.visible) {
+    for (let i = 0; i < benchSamples.length; i++) {
+      const bs = benchSamples[i];
+      if (!bs.kitRig) continue;
+      const spec = getSharedWeaponSpec(bs.weaponId);
+      const cycle = ((elapsed * 0.45 + i * 0.3) % 4.0) / 4.0;
+      const isRel = cycle > 0.78;
+      const ammoSim = isRel ? 0 : Math.max(1, Math.round((1 - cycle / 0.78) * spec.magazineSize));
+      bs.kitRig.updateLeds(ammoSim, spec.magazineSize, isRel, elapsed);
+    }
+  }
+
   if (previewMode === 'fps') {
     camera.rotation.set(fpsPitch, fpsYaw, 0, 'YXZ');
     const walkKmh = locomotionMode === 'run' ? 16 : locomotionMode === 'walk' ? 6 : 0;
@@ -586,6 +627,7 @@ function animate(): void {
         phase: a.phase,
         walkCycle: a.walkCycle,
         windStrength: 0.35,
+        archetype: a.archetype,
       });
 
       const spec = getSharedWeaponSpec(a.weaponId);
@@ -605,6 +647,33 @@ function animate(): void {
           state = 'fire';
           detectionRamp = 1.0;
         }
+      } else if (previewMode === 'archetypes') {
+        // Synchronized 6-state drill across all 4 archetypes: patrol -> draw -> aim -> fire -> low_ready -> reload
+        const totalCycle = 6.5 + spec.reloadSec;
+        const cycle = elapsed % totalCycle;
+        if (cycle < 1.6) {
+          state = 'patrol';
+          detectionRamp = 0.0;
+        } else if (cycle < 2.2) {
+          state = 'draw';
+          detectionRamp = 0.35;
+        } else if (cycle < 3.4) {
+          state = 'aim';
+          detectionRamp = 0.78;
+        } else if (cycle < 5.4) {
+          const res = stepActorFireLogic(a, dt, true);
+          firedThisFrame = res.fired;
+          state = res.reloading ? 'reload' : 'fire';
+          reloadProgress = res.reloadProgress;
+          detectionRamp = res.reloading ? 0.16 : 1.0;
+        } else if (cycle < 6.5) {
+          state = 'low_ready';
+          detectionRamp = 0.22;
+        } else {
+          state = 'reload';
+          detectionRamp = 0.12;
+          reloadProgress = Math.min(1, (cycle - 6.5) / spec.reloadSec);
+        }
       } else if (previewMode === 'lineup' && a.fixedState) {
         if (a.fixedState === 'patrol') {
           detectionRamp = 0.0;
@@ -623,7 +692,7 @@ function animate(): void {
           reloadProgress = (elapsed % spec.reloadSec) / spec.reloadSec;
         }
       } else {
-        // 40-NPC crowd across all 3 weapon variations
+        // 40-NPC crowd across all 3 weapon variations & all 4 archetypes
         const cycle = (elapsed + a.phase * 0.9) % 7.5;
         if (cycle < 1.2) {
           state = 'patrol';
@@ -657,6 +726,7 @@ function animate(): void {
         reloadProgress,
         firedThisFrame,
         lightPool: muzzleLightPool,
+        archetype: a.archetype,
       });
 
       if (firedThisFrame) {
@@ -679,15 +749,19 @@ function animate(): void {
 
     const updateMs = performance.now() - tStart;
     frameSmoothedMs = frameSmoothedMs === 0 ? updateMs : frameSmoothedMs * 0.92 + updateMs * 0.08;
+    const rigLabel = isMakeHumanPoolReady() ? 'MakeHuman MPFB' : 'Loading GLBs...';
 
     if (previewMode === 'arsenal') {
       captionBar.textContent =
-        'Left -> Right: Player 3-Weapon Rack (bench, untouched) | Guard: Carbine (3-rd burst) | Mob Enforcer: Full-Auto (11Hz sustained, 40-rd) | Heavy: Pump Shotgun (8x9 pellets, 0.9Hz pump)';
+        `${rigLabel} | Left: Player Kit Rack (AK-74M / PP-41 Drum / VX-9 Pump) | Enemies (Black + Red LEDs): Police AK-74M | Mob PP-41 Drum | Heavy VX-9 Pump`;
+    } else if (previewMode === 'archetypes') {
+      captionBar.textContent =
+        `${rigLabel} | 4 Archetypes Drill (Patrol -> Draw -> Aim -> Fire -> Low-Ready -> Reload): Police (Cover-Step) | Mob (1-Hand/Cig Wisps) | Undercover (Snap-Draw) | Gang (Fumble)`;
     } else if (previewMode === 'crowd40') {
-      captionBar.textContent = `40 Armed NPCs across all 3 variations (Carbine + Full-Auto + Pump Shotgun) — update: ${frameSmoothedMs.toFixed(2)} ms/frame | Pooled flash lights: 4`;
+      captionBar.textContent = `${rigLabel} | 40 Armed NPCs (All 3 Kit Weapons x 4 Archetypes) — update: ${frameSmoothedMs.toFixed(2)} ms/frame | Pooled flash lights: 4`;
     } else {
       captionBar.textContent =
-        '4-State Lineup: Patrol (1-hand, dark LED) | Aim (2-hand, red LED) | Fire (muzzle flash + light spill) | Reload';
+        `${rigLabel} | 4-State Lineup: Patrol (1-hand, dark LED) | Aim (2-hand, red LED) | Fire (muzzle flash + light spill) | Reload`;
     }
     controls.update();
   }

@@ -4,8 +4,37 @@ import {
   createSharedWeaponMesh,
   getSharedWeaponSpec,
   SHARED_WEAPON_SPEC,
+  type NormalizedKitWeaponRig,
   type SharedWeaponId,
 } from './sharedWeapon';
+import {
+  ARCHETYPE_ANIM_PROFILES,
+  buildMakeHumanCitizenRig,
+  getArchetypeForClass,
+  getAvailableMakeHumanBodies,
+  isMakeHumanPoolReady,
+  MPFB_GUN_IN_RHAND_Q,
+  pickMakeHumanBody,
+  preloadMakeHumanPool,
+  syncMpfbBasePose,
+  syncMpfbWeaponHoldPose,
+  type ArchetypeAnimProfile,
+  type ArchetypeStyleId,
+  type MakeHumanBodyEntry,
+  type MpfbAdapter,
+} from './makehumanPool';
+export {
+  ARCHETYPE_ANIM_PROFILES,
+  getArchetypeForClass,
+  getAvailableMakeHumanBodies,
+  isMakeHumanPoolReady,
+  pickMakeHumanBody,
+  preloadMakeHumanPool,
+  type ArchetypeAnimProfile,
+  type ArchetypeStyleId,
+  type MakeHumanBodyEntry,
+  type MpfbAdapter,
+};
 
 export type HumanBuildType = 'athletic_male' | 'slender_female' | 'stocky_heavy' | 'tall_lean';
 export type HairStyleType =
@@ -52,6 +81,7 @@ export interface HumanPoseParams {
   nodPitch?: number;
   upsetProgress?: number; // 0..1 envelope
   upsetLookYaw?: number; // relative yaw toward bumper (rad)
+  archetype?: ArchetypeStyleId;
 }
 
 export interface HumanRig {
@@ -106,6 +136,14 @@ export interface HumanRig {
   heightScale: number;
   standingPelvisY: number;
   seatedPelvisY: number;
+  mpfb?: MpfbAdapter;
+  bodyId?: string;
+  heightM?: number;
+  eyeHeightM?: number;
+  faceId?: string;
+  outfitId?: OutfitStyleType;
+  fabricId?: 'cloth' | 'leather' | 'knit' | 'denim';
+  archetype?: ArchetypeStyleId;
 }
 
 // Soft billowing wispy tobacco smoke cloud texture (cached ONCE globally — zero per-rig allocations!)
@@ -2642,9 +2680,25 @@ export function createRiggedHuman(
   variantIdx: number,
   textures: TextureLibrary,
   forcedOutfit?: OutfitStyleType,
-  forcedActivity?: CommuterActivityType
+  forcedActivity?: CommuterActivityType,
+  options?: { bodyId?: string; archetype?: ArchetypeStyleId }
 ): HumanRig {
   const geos = getSharedHumanGeometries();
+  if (isMakeHumanPoolReady()) {
+    const mpfbRig = buildMakeHumanCitizenRig(
+      variantIdx,
+      textures,
+      geos,
+      applyClothWindShader,
+      applyHumanSkinShader,
+      createHairOrHeadwear,
+      getGlossyEyeMaterial,
+      forcedOutfit,
+      forcedActivity,
+      options
+    );
+    if (mpfbRig) return mpfbRig;
+  }
   const outfit: OutfitStyleType =
     forcedOutfit ??
     (variantIdx % 13 === 12
@@ -2850,8 +2904,12 @@ export function createRiggedHuman(
 
   const hatMat = new THREE.MeshPhysicalMaterial({
     color: hatColor,
-    roughnessMap: outfit === 'rail_engineer' ? undefined : textures.pedClothingRoughness,
-    bumpMap: outfit === 'rail_engineer' ? undefined : textures.pedClothingBump,
+    ...(outfit === 'rail_engineer'
+      ? {}
+      : {
+          roughnessMap: textures.pedClothingRoughness,
+          bumpMap: textures.pedClothingBump,
+        }),
     bumpScale: 0.022,
     roughness: outfit === 'rail_engineer' ? 0.28 : 0.92,
     metalness: outfit === 'rail_engineer' ? 0.16 : 0.01,
@@ -3819,6 +3877,11 @@ export function applyHumanPose(rig: HumanRig, params: HumanPoseParams): void {
   rig.eyelidLeft.rotation.x = lidPitch;
   rig.eyelidRight.rotation.x = lidPitch;
 
+  if (rig.mpfb) {
+    syncMpfbBasePose(rig, params);
+    return;
+  }
+
   // Subtle eyebrow lift on upward/sideways glances, gentle focused knit when reading phone/newspaper
   const browExpr = isReadingProp
     ? -0.0014 + Math.sin(elapsed * 0.9 + phase) * 0.0006
@@ -4336,20 +4399,28 @@ export type EnemyWeaponClass =
   | 'gang'
   | 'bandit'
   | 'heavy'
-  | 'brute';
+  | 'brute'
+  | 'police'
+  | 'sleuth'
+  | 'mob_enforcer'
+  | 'mob_boss';
 
 /**
  * Single data-driven enemy class -> canonical weapon assignment table:
- * - guards / soldiers / gang / bandits -> Service Carbine
- * - mob enforcers -> Full-Auto Carbine
- * - heavy / brute classes -> Pump Shotgun
+ * - guards / soldiers / police / sleuths -> Service Carbine (AK-74M)
+ * - mob / enforcers / gang / bandits -> Full-Auto Carbine (PP-41 Drum SMG)
+ * - heavy / brute classes -> Pump Shotgun (VX-9)
  */
 export const ENEMY_CLASS_WEAPON_TABLE: Record<EnemyWeaponClass, SharedWeaponId> = {
   guard: 'service_carbine',
   soldier: 'service_carbine',
-  gang: 'service_carbine',
-  bandit: 'service_carbine',
+  police: 'service_carbine',
+  sleuth: 'service_carbine',
+  gang: 'full_auto_carbine',
+  bandit: 'full_auto_carbine',
   enforcer: 'full_auto_carbine',
+  mob_enforcer: 'full_auto_carbine',
+  mob_boss: 'full_auto_carbine',
   heavy: 'pump_shotgun',
   brute: 'pump_shotgun',
 };
@@ -4392,6 +4463,28 @@ const ENEMY_WEAPON_CLASS_PROFILES: Record<EnemyWeaponClass, EnemyWeaponClassProf
     lowReadyPitch: 0.36,
     combatLean: 0.055,
   },
+  police: {
+    kind: 'police',
+    stanceYaw: 0.36,
+    blendRate: 11.2,
+    swayAmp: 0.22,
+    weaponCant: -0.012,
+    recoilAmp: 0.84,
+    recoilDamp: 17.0,
+    lowReadyPitch: 0.34,
+    combatLean: 0.062,
+  },
+  sleuth: {
+    kind: 'sleuth',
+    stanceYaw: 0.28,
+    blendRate: 9.8,
+    swayAmp: 0.30,
+    weaponCant: -0.025,
+    recoilAmp: 0.88,
+    recoilDamp: 15.5,
+    lowReadyPitch: 0.42,
+    combatLean: 0.048,
+  },
   soldier: {
     kind: 'soldier',
     stanceYaw: 0.38,
@@ -4413,6 +4506,28 @@ const ENEMY_WEAPON_CLASS_PROFILES: Record<EnemyWeaponClass, EnemyWeaponClassProf
     recoilDamp: 10.8,
     lowReadyPitch: 0.42,
     combatLean: 0.075,
+  },
+  mob_enforcer: {
+    kind: 'mob_enforcer',
+    stanceYaw: 0.14,
+    blendRate: 6.0,
+    swayAmp: 0.32,
+    weaponCant: -0.05,
+    recoilAmp: 1.15,
+    recoilDamp: 10.2,
+    lowReadyPitch: 0.44,
+    combatLean: 0.025,
+  },
+  mob_boss: {
+    kind: 'mob_boss',
+    stanceYaw: 0.10,
+    blendRate: 5.5,
+    swayAmp: 0.26,
+    weaponCant: -0.06,
+    recoilAmp: 1.10,
+    recoilDamp: 10.5,
+    lowReadyPitch: 0.46,
+    combatLean: 0.02,
   },
   gang: {
     kind: 'gang',
@@ -4467,17 +4582,9 @@ export function getEnemyWeaponClassProfile(
 }
 
 // Cached procedural textures & geometries for enemy carbines (allocated ONCE, zero GC!)
-let _npcBlackMaterials: {
-  gunMetal: THREE.MeshStandardMaterial;
-  polymer: THREE.MeshStandardMaterial;
-  steel: THREE.MeshStandardMaterial;
-} | null = null;
-
 let _ledGlowTex: THREE.CanvasTexture | null = null;
 let _flashFinTex: THREE.CanvasTexture | null = null;
 let _flashHaloTex: THREE.CanvasTexture | null = null;
-let _ledHousingGeo: THREE.BoxGeometry | null = null;
-let _ledDiodeGeo: THREE.SphereGeometry | null = null;
 let _flashFinGeo: THREE.PlaneGeometry | null = null;
 let _flashConeGeo: THREE.ConeGeometry | null = null;
 
@@ -4673,9 +4780,11 @@ export class MuzzleFlashLightPool {
 export interface EnemyCarbineVisual {
   weaponId: SharedWeaponId;
   root: THREE.Group;
+  kitRig: NormalizedKitWeaponRig;
   muzzleAnchor: THREE.Object3D;
   muzzleLocalPos: THREE.Vector3;
-  magazineMesh: THREE.Mesh | null;
+  handguardLocalPos: THREE.Vector3;
+  magazineMesh: THREE.Object3D | null;
   magazineRestPos: THREE.Vector3;
   magazineRestRot: THREE.Euler;
   pumpForend: THREE.Object3D | null;
@@ -4683,8 +4792,6 @@ export interface EnemyCarbineVisual {
   pumpTimer: number;
   pumpCycleSec: number;
   pumpStroke: number;
-  ledMesh: THREE.Mesh;
-  ledMat: THREE.MeshStandardMaterial;
   ledGlowSprite: THREE.Sprite;
   ledGlowMat: THREE.SpriteMaterial;
   flashGroup: THREE.Group;
@@ -4698,25 +4805,28 @@ export interface EnemyCarbineVisual {
   ledFirePulse: number;
 }
 
-const _ledOffColor = new THREE.Color('#190406');
-const _ledKindleColor = new THREE.Color('#7f0a0e');
-const _ledFullColor = new THREE.Color('#ff2218');
-const _ledEmissiveColor = new THREE.Color('#ff1410');
 const _flashWorldScratch = new THREE.Vector3();
 
 /**
- * Builds an NPC enemy weapon strictly from createSharedWeaponMesh(scale, weaponId)
- * (Variation Law: same canonical mesh & stats as the player's arsenal),
- * cloning the shared materials to matte tactical black (player gun materials untouched),
- * attaching the detection-driven red LED + glow halo sprite, and mounting a daylight/night
- * multi-layer muzzle flash at the true MuzzleAnchor.
+ * Builds an NPC enemy weapon strictly from createSharedWeaponMesh(scale, weaponId, { variant: 'enemy' })
+ * (Shape Match + Light Parity Laws: exact matte-black clone of the player's kit weapon silhouette
+ * with native kit LED fixtures driven as pulsing red loading lights — zero blocky stand-ins or tacked-on LEDs),
+ * plus a radial red glow halo around the LED cluster and a daylight/night muzzle flash at the true MuzzleAnchor.
  */
 export function createEnemyCarbineVisual(
   scale = 0.95,
   weaponId: SharedWeaponId = 'service_carbine'
 ): EnemyCarbineVisual {
   const spec = getSharedWeaponSpec(weaponId);
-  const root = createSharedWeaponMesh(scale, weaponId);
+  const root = createSharedWeaponMesh(scale, weaponId, {
+    variant: 'enemy',
+    disableInternalLights: true,
+  });
+  const kitRig = root.userData.kitRig as NormalizedKitWeaponRig;
+  const handguardLocalPos =
+    (root.userData.handguardLocalPos as THREE.Vector3 | undefined)?.clone() ??
+    new THREE.Vector3(0, 0.002, weaponId === 'pump_shotgun' ? 0.3446 : 0.258);
+
   root.name =
     weaponId === 'full_auto_carbine'
       ? 'EnemyBlackFullAutoCarbine'
@@ -4726,99 +4836,22 @@ export function createEnemyCarbineVisual(
   root.userData.isWeapon = true;
   root.userData.weaponId = weaponId;
 
-  // Clone the shared materials ONCE for black NPC finish — never mutate sharedWeapon.ts materials!
-  if (!_npcBlackMaterials) {
-    let baseGun: THREE.MeshStandardMaterial | null = null;
-    let basePoly: THREE.MeshStandardMaterial | null = null;
-    let baseSteel: THREE.MeshStandardMaterial | null = null;
-    root.traverse((obj) => {
-      const m = obj as THREE.Mesh;
-      if (!m.isMesh || !(m.material instanceof THREE.MeshStandardMaterial)) return;
-      const mat = m.material;
-      if (mat.metalness > 0.82 && !baseSteel) baseSteel = mat;
-      else if (mat.metalness > 0.5 && !baseGun) baseGun = mat;
-      else if (!basePoly) basePoly = mat;
-    });
-    const gunMetal = (baseGun ?? new THREE.MeshStandardMaterial()).clone();
-    gunMetal.color.set('#0b0d11');
-    gunMetal.roughness = 0.44;
-    gunMetal.metalness = 0.72;
+  const magazineMesh = kitRig.magazineGroup ?? null;
+  const magazineRestPos = magazineMesh ? magazineMesh.position.clone() : new THREE.Vector3();
+  const magazineRestRot = magazineMesh ? magazineMesh.rotation.clone() : new THREE.Euler();
 
-    const polymer = (basePoly ?? new THREE.MeshStandardMaterial()).clone();
-    polymer.color.set('#07080b');
-    polymer.roughness = 0.76;
-    polymer.metalness = 0.14;
+  const pumpForend = kitRig.pumpGroup ?? null;
+  const pumpForendRestZ = handguardLocalPos.z;
 
-    const steel = (baseSteel ?? new THREE.MeshStandardMaterial()).clone();
-    steel.color.set('#141820');
-    steel.roughness = 0.34;
-    steel.metalness = 0.84;
-
-    _npcBlackMaterials = { gunMetal, polymer, steel };
-  }
-
-  let magazineMesh: THREE.Mesh | null = null;
-  const magazineRestPos = new THREE.Vector3(0, -0.062, 0.105);
-  const magazineRestRot = new THREE.Euler(-0.14, 0, 0);
-
-  root.traverse((obj) => {
-    const m = obj as THREE.Mesh;
-    if (!m.isMesh) return;
-    const orig = m.material as THREE.MeshStandardMaterial;
-    if (orig && orig.isMeshStandardMaterial) {
-      if (orig.metalness > 0.82) m.material = _npcBlackMaterials!.steel;
-      else if (orig.metalness > 0.5) m.material = _npcBlackMaterials!.gunMetal;
-      else m.material = _npcBlackMaterials!.polymer;
-    }
-    if (
-      !magazineMesh &&
-      (m.name === 'MagazineMesh' || (weaponId !== 'pump_shotgun' && m.position.y < -0.05 && m.position.z > 0.05))
-    ) {
-      magazineMesh = m;
-      magazineRestPos.copy(m.position);
-      magazineRestRot.copy(m.rotation);
-    }
-  });
-
-  const pumpForend = root.getObjectByName('PumpForend') ?? null;
-  const pumpForendRestZ = pumpForend ? pumpForend.position.z : 0.31;
-
-  // Ensure true MuzzleAnchor node exists
-  let muzzleAnchor = root.getObjectByName('MuzzleAnchor');
-  if (!muzzleAnchor) {
-    muzzleAnchor = new THREE.Object3D();
-    muzzleAnchor.name = 'MuzzleAnchor';
-    muzzleAnchor.position.set(0, 0.042, 0.625);
-    root.add(muzzleAnchor);
-  }
+  // Mount +Z-oriented MuzzleAnchor on `root` (normalizedRoot space, facing forward +Z out of barrel!)
+  const km = kitRig.muzzleAnchor.position;
+  const muzzleAnchor = new THREE.Object3D();
+  muzzleAnchor.name = 'MuzzleAnchor';
+  muzzleAnchor.position.set(-km.x * 1.08, km.y * 1.08 + 0.012, -km.z * 1.08 + 0.026);
+  root.add(muzzleAnchor);
   const muzzleLocalPos = muzzleAnchor.position.clone();
 
-  // --- RED LED WARM-UP INDICATOR (sight/light housing on the gun + glow sprite) ---
-  if (!_ledHousingGeo) {
-    _ledHousingGeo = new THREE.BoxGeometry(0.032, 0.018, 0.036);
-    _ledDiodeGeo = new THREE.SphereGeometry(0.0135, 10, 8);
-  }
-  const ledY = weaponId === 'pump_shotgun' ? 0.095 : 0.098;
-  const ledHousing = new THREE.Mesh(_ledHousingGeo, _npcBlackMaterials.polymer);
-  ledHousing.name = 'EnemyWeaponLedHousing';
-  ledHousing.position.set(0, ledY, 0.042);
-  root.add(ledHousing);
-
-  // Per-instance LED material so each enemy's detection/aim ramp glows independently!
-  const ledMat = new THREE.MeshStandardMaterial({
-    color: _ledOffColor.clone(),
-    emissive: _ledEmissiveColor.clone(),
-    emissiveIntensity: 0.0,
-    roughness: 0.18,
-    metalness: 0.12,
-    toneMapped: false,
-  });
-  const ledMesh = new THREE.Mesh(_ledDiodeGeo!, ledMat);
-  ledMesh.name = 'EnemyWeaponRedLed';
-  ledMesh.scale.set(1.15, 0.92, 1.35);
-  ledMesh.position.set(0, ledY + 0.008, 0.054);
-  root.add(ledMesh);
-
+  // Radial red bloom sprite centered directly over the weapon's native LED cluster (zero extra geometry!)
   const ledGlowMat = new THREE.SpriteMaterial({
     map: getRedLedGlowTexture(),
     color: '#ff241a',
@@ -4831,7 +4864,7 @@ export function createEnemyCarbineVisual(
   });
   const ledGlowSprite = new THREE.Sprite(ledGlowMat);
   ledGlowSprite.name = 'EnemyWeaponLedGlow';
-  ledGlowSprite.position.set(0, ledY + 0.010, 0.060);
+  ledGlowSprite.position.copy(kitRig.ledClusterLocalPos);
   ledGlowSprite.scale.set(0.08, 0.08, 1);
   ledGlowSprite.visible = false;
   ledGlowSprite.renderOrder = 6;
@@ -4910,8 +4943,10 @@ export function createEnemyCarbineVisual(
   return {
     weaponId,
     root,
+    kitRig,
     muzzleAnchor,
     muzzleLocalPos,
+    handguardLocalPos,
     magazineMesh,
     magazineRestPos,
     magazineRestRot,
@@ -4920,8 +4955,6 @@ export function createEnemyCarbineVisual(
     pumpTimer: 0,
     pumpCycleSec: spec.pumpCycleSec,
     pumpStroke: 0,
-    ledMesh,
-    ledMat,
     ledGlowSprite,
     ledGlowMat,
     flashGroup,
@@ -4952,9 +4985,7 @@ export function evaluatePumpShotgunCycle(cycleU: number): number {
 export function setEnemyWeaponPumpStroke(visual: EnemyCarbineVisual, stroke01: number): void {
   const s = THREE.MathUtils.clamp(stroke01, 0, 1);
   visual.pumpStroke = s;
-  if (visual.pumpForend) {
-    visual.pumpForend.position.z = visual.pumpForendRestZ - s * 0.098;
-  }
+  visual.kitRig.setPumpOffset(s);
 }
 
 /**
@@ -4986,6 +5017,9 @@ export function triggerEnemyCarbineFlash(
   visual.flashHaloMat.opacity = 0.96;
   visual.ledFirePulse = 1.0;
 
+  // Slide bolt/carrier briefly on shot recoil
+  visual.kitRig.setSlideOffset(isShotgun ? 0.058 : 0.048);
+
   if (isShotgun && visual.pumpCycleSec > 0) {
     visual.pumpTimer = visual.pumpCycleSec;
   }
@@ -5012,22 +5046,12 @@ export function setEnemyCarbineMagOffset(
   rotX = 0,
   rotZ = 0
 ): void {
-  if (!visual.magazineMesh) return;
-  visual.magazineMesh.position.set(
-    visual.magazineRestPos.x + ox,
-    visual.magazineRestPos.y + oy,
-    visual.magazineRestPos.z + oz
-  );
-  visual.magazineMesh.rotation.set(
-    visual.magazineRestRot.x + rotX,
-    visual.magazineRestRot.y,
-    visual.magazineRestRot.z + rotZ
-  );
+  visual.kitRig.setReloadMagOffset(ox, oy, oz, rotX, rotZ);
 }
 
 /**
- * Updates enemy weapon red LED power-up readout (0=dark patrol .. 1=full fire lock),
- * decays active muzzle flash cleanly, and advances coupled pump-shotgun forend cycle.
+ * Updates enemy weapon red LED loading lights (0=dark patrol .. 1=full fire lock)
+ * across the exact native kit LED fixtures + halo glow, decays muzzle flash, and advances pump cycle.
  * Zero per-frame allocations.
  */
 export function updateEnemyCarbineVisual(
@@ -5035,39 +5059,42 @@ export function updateEnemyCarbineVisual(
   dt: number,
   elapsed: number,
   ledTarget: number,
-  phase = 0
+  phase = 0,
+  isReloading = false,
+  reloadProgress = 0
 ): void {
   const clampedTarget = THREE.MathUtils.clamp(ledTarget, 0, 1.2);
-  // Power up crisply on detection/aim, decay organically on low-ready / lost LOS
   const rampRate = clampedTarget > visual.ledIntensity ? 7.5 : 3.4;
   visual.ledIntensity = THREE.MathUtils.damp(visual.ledIntensity, clampedTarget, rampRate, dt);
   visual.ledFirePulse = THREE.MathUtils.damp(visual.ledFirePulse, 0, 14.0, dt);
 
-  const level = Math.min(1.25, visual.ledIntensity + visual.ledFirePulse * 0.35);
+  visual.kitRig.updateEnemyLeds(
+    visual.ledIntensity,
+    visual.ledFirePulse,
+    isReloading,
+    reloadProgress,
+    elapsed,
+    phase
+  );
 
-  if (level <= 0.015) {
-    visual.ledMat.color.copy(_ledOffColor);
-    visual.ledMat.emissiveIntensity = 0.0;
+  // Relax reciprocating carrier back forward after shot
+  if (visual.flashTimer <= 0 && visual.pumpTimer <= 0) {
+    visual.kitRig.setSlideOffset(0);
+  }
+
+  const level = Math.min(1.25, visual.ledIntensity + visual.ledFirePulse * 0.35);
+  const haloNorm = isReloading ? Math.max(0.25, level) : Math.min(1, level);
+  if (haloNorm <= 0.05) {
     visual.ledGlowSprite.visible = false;
   } else {
-    // Smooth perceptual curve: faint crimson kindling -> bright warning red -> blazing fire lock
-    const norm = Math.min(1, level);
-    if (norm < 0.45) {
-      visual.ledMat.color.copy(_ledOffColor).lerp(_ledKindleColor, norm / 0.45);
-    } else {
-      visual.ledMat.color.copy(_ledKindleColor).lerp(_ledFullColor, (norm - 0.45) / 0.55);
-    }
     const microFlicker =
-      norm > 0.65 ? 1.0 + Math.sin(elapsed * 22.0 + phase * 3.1) * 0.07 : 1.0;
-    // Emissive ramps 0 -> ~0.9 (kindling) -> ~3.4 (aim) -> ~7.2 (fire) so it reads day & night!
-    visual.ledMat.emissiveIntensity =
-      (0.35 + Math.pow(level, 1.45) * 5.8) * microFlicker;
-
-    visual.ledGlowSprite.visible = level > 0.05;
-    const haloScale = (0.065 + Math.pow(norm, 1.15) * 0.26 + visual.ledFirePulse * 0.11) * microFlicker;
+      haloNorm > 0.65 ? 1.0 + Math.sin(elapsed * 22.0 + phase * 3.1) * 0.07 : 1.0;
+    visual.ledGlowSprite.visible = true;
+    const haloScale =
+      (0.065 + Math.pow(haloNorm, 1.15) * 0.24 + visual.ledFirePulse * 0.10) * microFlicker;
     visual.ledGlowSprite.scale.set(haloScale, haloScale, 1);
     visual.ledGlowMat.opacity = THREE.MathUtils.clamp(
-      (0.14 + Math.pow(norm, 1.1) * 0.84) * microFlicker,
+      (0.12 + Math.pow(haloNorm, 1.1) * 0.72) * microFlicker,
       0,
       1
     );
@@ -5104,7 +5131,7 @@ export function updateEnemyCarbineVisual(
 }
 
 export function disposeEnemyCarbineVisual(visual: EnemyCarbineVisual): void {
-  visual.ledMat.dispose();
+  visual.kitRig.dispose();
   visual.ledGlowMat.dispose();
   visual.flashFinMat.dispose();
   visual.flashHaloMat.dispose();
@@ -5120,6 +5147,7 @@ export interface NpcWeaponRig {
   weaponId: SharedWeaponId;
   gripPivot: THREE.Group;
   enemyClass: EnemyWeaponClass;
+  archetype: ArchetypeStyleId;
   profile: EnemyWeaponClassProfile;
   state: EnemyWeaponState;
   drawWeight: number;
@@ -5152,6 +5180,8 @@ export interface WeaponHoldPoseParams {
   firedThisFrame?: boolean;
   /** Optional pooled PointLight manager for brief muzzle flash light spill */
   lightPool?: MuzzleFlashLightPool;
+  /** Optional explicit animation archetype override */
+  archetype?: ArchetypeStyleId;
 }
 
 /**
@@ -5162,18 +5192,27 @@ export function attachWeaponToHumanRig(
   rig: HumanRig,
   enemyClass: EnemyWeaponClass = 'gang',
   scale = 0.95,
-  weaponIdOverride?: SharedWeaponId
+  weaponIdOverride?: SharedWeaponId,
+  archetypeOverride?: ArchetypeStyleId
 ): NpcWeaponRig {
   const weaponId = weaponIdOverride ?? getEnemyWeaponIdForClass(enemyClass);
   const spec = getSharedWeaponSpec(weaponId);
+  const archetype = archetypeOverride ?? rig.archetype ?? getArchetypeForClass(enemyClass);
 
   const gripPivot = new THREE.Group();
   gripPivot.name = 'NpcWeaponGripPivot';
-  // Seat pistol grip (0, -0.038, -0.016) directly inside the curled right palm
-  gripPivot.position.set(0.0, -0.058, 0.016);
-  rig.rightHandGrp.add(gripPivot);
 
   const visual = createEnemyCarbineVisual(scale, weaponId);
+  if (rig.mpfb) {
+    // Rotate weapon into MPFB wrist.R palm socket space and seat pistol grip center inside palm
+    gripPivot.position.set(0, 0, 0);
+    gripPivot.quaternion.copy(MPFB_GUN_IN_RHAND_Q);
+    visual.root.position.set(0, 0.038 * scale, 0.018 * scale);
+  } else {
+    // Procedural HumanRig palm offset
+    gripPivot.position.set(0.0, -0.058, 0.016);
+  }
+  rig.rightHandGrp.add(gripPivot);
   gripPivot.add(visual.root);
 
   // Hide civilian hand props if this rigged human is armed
@@ -5186,6 +5225,7 @@ export function attachWeaponToHumanRig(
     weaponId,
     gripPivot,
     enemyClass,
+    archetype,
     profile: getEnemyWeaponClassProfile(enemyClass),
     state: 'patrol',
     drawWeight: 0,
@@ -5520,8 +5560,6 @@ export function applyWeaponHoldPose(
     ledTarget =
       params.detectionRamp > 0.03 ? 0.12 + 0.44 * THREE.MathUtils.clamp(params.detectionRamp, 0, 1) : 0;
   }
-  updateEnemyCarbineVisual(weaponRig.visual, safeDt, elapsed, ledTarget, phase);
-
   // Compute reload choreography if reloading (duration strictly matches weapon spec reloadSec!)
   const wSpec = getSharedWeaponSpec(weaponRig.weaponId);
   let reloadU = 0;
@@ -5532,13 +5570,14 @@ export function applyWeaponHoldPose(
       reloadU = 1.0 - weaponRig.reloadTimer / wSpec.reloadSec;
     }
     evaluateReloadChoreography(reloadU, _relHandLocal, _relMagOffset, _relTilt, weaponRig.weaponId);
+    const magSign = rig.mpfb ? -1 : 1;
     setEnemyCarbineMagOffset(
       weaponRig.visual,
-      _relMagOffset.x,
+      _relMagOffset.x * magSign,
       _relMagOffset.y,
       _relMagOffset.z,
       _relMagOffset.y * 1.4,
-      _relMagOffset.x * 2.2
+      _relMagOffset.x * 2.2 * magSign
     );
     if (weaponRig.weaponId === 'pump_shotgun' && _relTilt.pumpStroke !== undefined) {
       setEnemyWeaponPumpStroke(weaponRig.visual, _relTilt.pumpStroke);
@@ -5551,6 +5590,16 @@ export function applyWeaponHoldPose(
     _relTilt.impulse = 0;
     _relTilt.pumpStroke = 0;
   }
+
+  updateEnemyCarbineVisual(
+    weaponRig.visual,
+    safeDt,
+    elapsed,
+    ledTarget,
+    phase,
+    isReload,
+    reloadU
+  );
 
   // Organic layered breathing + weapon-class sway + locomotion carry bob
   const moveNorm = THREE.MathUtils.clamp(params.moveSpeedNorm ?? 0, 0, 1.2);
@@ -5591,6 +5640,38 @@ export function applyWeaponHoldPose(
       -0.08 * weaponRig.aimWeight,
       combatBlend
     );
+  }
+
+  // If MakeHuman MPFB rig is active, run data-driven archetype IK solver
+  if (rig.mpfb) {
+    const archetype = params.archetype ?? weaponRig.archetype ?? rig.archetype ?? 'gang';
+    const archProf = ARCHETYPE_ANIM_PROFILES[archetype];
+    syncMpfbWeaponHoldPose(rig, {
+      ...params,
+      archetype,
+      drawWeight: weaponRig.drawWeight,
+      aimWeight: weaponRig.aimWeight,
+      lowReadyWeight: weaponRig.lowReadyWeight,
+      twoHandWeight: weaponRig.twoHandWeight,
+      reloadWeight: weaponRig.reloadWeight,
+      recoilKick: recoil,
+      weaponId: weaponRig.weaponId,
+      gunScale: weaponRig.visual.root.scale.x,
+      pumpStroke: weaponRig.visual.pumpStroke,
+      pumpForendRestZ: weaponRig.visual.pumpForendRestZ,
+      handguardLocalPos: weaponRig.visual.handguardLocalPos,
+      relHandLocal: _relHandLocal,
+      relTilt: _relTilt,
+      swayX,
+      swayY,
+      stanceYaw,
+      aimYawOff,
+      aimPitch,
+      cantRad: archProf.cantRad,
+      lowReadyPitch: prof.lowReadyPitch,
+      combatLean: prof.combatLean,
+    });
+    return;
   }
 
   // 2. COMPUTE TARGET WEAPON GRIP POSE IN CHEST LOCAL SPACE
@@ -5675,20 +5756,21 @@ export function applyWeaponHoldPose(
   const suppW = weaponRig.twoHandWeight;
   if (suppW > 0.01) {
     const gunScale = weaponRig.visual.root.scale.x;
+    const hg = weaponRig.visual.handguardLocalPos;
     const baseHandguardZ =
       weaponRig.weaponId === 'pump_shotgun'
-        ? weaponRig.visual.pumpForendRestZ - weaponRig.visual.pumpStroke * 0.098
-        : 0.265;
+        ? hg.z - weaponRig.visual.pumpStroke * 0.102
+        : hg.z;
     if (relW > 0.02) {
       // Blend smoothly from handguard/forend anchor into exact weapon reload trajectory
       _wpSuppTarget.set(
-        THREE.MathUtils.lerp(0.0, _relHandLocal.x, relW),
-        THREE.MathUtils.lerp(0.002, _relHandLocal.y, relW),
+        THREE.MathUtils.lerp(hg.x, _relHandLocal.x, relW),
+        THREE.MathUtils.lerp(hg.y, _relHandLocal.y, relW),
         THREE.MathUtils.lerp(baseHandguardZ, _relHandLocal.z, relW)
       );
     } else {
       // Directly under carbine handguard or live sliding shotgun pump forend!
-      _wpSuppTarget.set(0.0, 0.002, baseHandguardZ);
+      _wpSuppTarget.set(hg.x, hg.y, baseHandguardZ);
     }
     _wpSuppTarget.multiplyScalar(gunScale).applyQuaternion(_wpGunChestQ).add(_wpGripChestPos);
     // Offset slightly back to wrist from left palm center

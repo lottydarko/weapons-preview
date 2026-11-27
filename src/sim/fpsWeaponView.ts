@@ -4,6 +4,7 @@ import {
   createSharedWeaponMesh,
   fireSharedWeapon,
   getSharedWeaponSpec,
+  type NormalizedKitWeaponRig,
   SHARED_WEAPON_IDS,
   SHARED_WEAPON_SPECS,
   SharedWeaponFxPool,
@@ -43,9 +44,8 @@ export interface FpsWeaponViewHandles {
 interface WeaponSlotView {
   id: SharedWeaponId;
   mesh: THREE.Group;
+  kitRig: NormalizedKitWeaponRig | null;
   muzzleObj: THREE.Object3D;
-  pumpForend: THREE.Object3D | null;
-  pumpForendRestZ: number;
 }
 
 /**
@@ -66,7 +66,7 @@ export function createFpsWeaponView(
   weaponPivot.position.set(0.21, -0.20, -0.42);
   viewRoot.add(weaponPivot);
 
-  // Build all 3 canonical player weapon meshes from sharedWeapon.ts (player materials untouched!)
+  // Build all 3 canonical player kit weapon meshes (green->yellow->red LEDs + rainbow reload + native finishes)
   const slots: Record<SharedWeaponId, WeaponSlotView> = {} as Record<SharedWeaponId, WeaponSlotView>;
   const ammoByWeapon: Record<SharedWeaponId, number> = {
     service_carbine: SHARED_WEAPON_SPECS.service_carbine.magazineSize,
@@ -75,20 +75,19 @@ export function createFpsWeaponView(
   };
 
   for (const id of SHARED_WEAPON_IDS) {
-    const mesh = createSharedWeaponMesh(0.86, id);
-    // Rotate +Z weapon forward so it points along -Z camera forward
+    const mesh = createSharedWeaponMesh(0.86, id, { variant: 'player' });
+    // Rotate +Z weapon forward so it points along -Z camera forward (kit guns face -Z!)
     mesh.rotation.y = Math.PI;
     mesh.visible = id === 'service_carbine';
     weaponPivot.add(mesh);
 
-    const muzzleObj = mesh.getObjectByName('MuzzleAnchor') ?? mesh;
-    const pumpForend = mesh.getObjectByName('PumpForend') ?? null;
+    const kitRig = (mesh.userData.kitRig as NormalizedKitWeaponRig | undefined) ?? null;
+    const muzzleObj = kitRig?.muzzleAnchor ?? mesh.getObjectByName('MuzzleAnchor') ?? mesh;
     slots[id] = {
       id,
       mesh,
+      kitRig,
       muzzleObj,
-      pumpForend,
-      pumpForendRestZ: pumpForend ? pumpForend.position.z : 0.31,
     };
   }
 
@@ -161,6 +160,11 @@ export function createFpsWeaponView(
   let recoilKick = 0;
   let fireCooldown = 0;
   let pumpTimer = 0;
+  let flashTimer = 0;
+  let flashDuration = 0.065;
+  let slideKick = 0;
+  let triggerImpulse = 0;
+  let fireHeat = 0;
   let lastShotAtMs = -Infinity;
   let reloadTimer = 0;
   let swayPhase = 0;
@@ -175,10 +179,12 @@ export function createFpsWeaponView(
     if (!slots[weaponId]) return currentWeaponId;
     if (weaponId === currentWeaponId) return currentWeaponId;
 
-    // Reset previous slot's pump forend to rest before hiding
     const prevSlot = slots[currentWeaponId];
-    if (prevSlot.pumpForend) {
-      prevSlot.pumpForend.position.z = prevSlot.pumpForendRestZ;
+    if (prevSlot.kitRig) {
+      prevSlot.kitRig.setPumpOffset(0);
+      prevSlot.kitRig.setSlideOffset(0);
+      prevSlot.kitRig.setMuzzleFlash(0);
+      prevSlot.kitRig.setReloadMagOffset(0, 0, 0);
     }
     prevSlot.mesh.visible = false;
 
@@ -186,6 +192,10 @@ export function createFpsWeaponView(
     slots[currentWeaponId].mesh.visible = true;
     reloadTimer = 0;
     pumpTimer = 0;
+    flashTimer = 0;
+    slideKick = 0;
+    triggerImpulse = 0;
+    fireHeat = 0;
     fireCooldown = 0.14;
     recoilKick = 0;
     drawn = true;
@@ -279,15 +289,27 @@ export function createFpsWeaponView(
     ammoByWeapon[currentWeaponId]--;
     lastShotAtMs = nowMs;
     fireCooldown = 1 / spec.fireRateHz;
+    triggerImpulse = 1.0;
 
     if (currentWeaponId === 'pump_shotgun') {
       recoilKick = Math.min(1.45, recoilKick + 1.25);
       pumpTimer = spec.pumpCycleSec;
+      flashDuration = 0.082;
+      slideKick = 0.048;
+      fireHeat = Math.min(1.0, fireHeat + 0.52);
     } else if (currentWeaponId === 'full_auto_carbine') {
       recoilKick = Math.min(0.95, recoilKick + 0.44);
+      flashDuration = 0.055;
+      slideKick = 0.055;
+      fireHeat = Math.min(1.0, fireHeat + 0.22);
     } else {
       recoilKick = Math.min(1.0, recoilKick + 0.65);
+      flashDuration = 0.062;
+      slideKick = 0.062;
+      fireHeat = Math.min(1.0, fireHeat + 0.28);
     }
+    flashTimer = flashDuration;
+    slots[currentWeaponId].kitRig?.setMuzzleFlash(1.0);
 
     const activeSlot = slots[currentWeaponId];
     camera.getWorldDirection(_rayDir);
@@ -350,10 +372,14 @@ export function createFpsWeaponView(
 
     const spec = getSharedWeaponSpec(currentWeaponId);
     const activeSlot = slots[currentWeaponId];
+    const kitRig = activeSlot.kitRig;
 
     fireCooldown = Math.max(0, fireCooldown - dt);
     if (pumpTimer > 0) {
       pumpTimer = Math.max(0, pumpTimer - dt);
+    }
+    if (flashTimer > 0) {
+      flashTimer = Math.max(0, flashTimer - dt);
     }
     if (reloadTimer > 0) {
       reloadTimer = Math.max(0, reloadTimer - dt);
@@ -371,6 +397,9 @@ export function createFpsWeaponView(
       currentWeaponId === 'pump_shotgun' ? 9.5 : 14.0,
       dt
     );
+    slideKick = THREE.MathUtils.damp(slideKick, 0, 22.0, dt);
+    triggerImpulse = THREE.MathUtils.damp(triggerImpulse, 0, 18.0, dt);
+    fireHeat = Math.max(0, fireHeat - dt * (currentWeaponId === 'full_auto_carbine' ? 0.55 : 0.72));
 
     viewRoot.visible = drawFrac > 0.02;
     if (!viewRoot.visible) return;
@@ -400,9 +429,8 @@ export function createFpsWeaponView(
         const u = 1.0 - pumpTimer / spec.pumpCycleSec; // 0..1 across shot cycle
         if (u > 0.16 && u < 0.78) {
           const p = (u - 0.16) / 0.62;
-          // Crisp pull back (0..0.46) -> quick pause -> slam forward (0.56..1.0)
-          pumpStroke = p < 0.5 ? Math.sin(p * Math.PI) : Math.sin(p * Math.PI);
-          pumpTilt = Math.sin(p * Math.PI);
+          pumpStroke = Math.sin(p * Math.PI);
+          pumpTilt = pumpStroke;
         }
       } else if (reloadTimer > 0 && reloadU > 0.78 && reloadU < 0.96) {
         const p = (reloadU - 0.78) / 0.18;
@@ -410,13 +438,33 @@ export function createFpsWeaponView(
         pumpTilt = pumpStroke * 0.8;
       }
 
-      if (activeSlot.pumpForend) {
-        activeSlot.pumpForend.position.z = activeSlot.pumpForendRestZ - pumpStroke * 0.098;
-      }
-      // Left hand sits slightly farther forward on the shotgun pump and slides back with it
-      leftArm.position.set(0, -0.008, -0.022 + pumpStroke * 0.084);
+      kitRig?.setPumpOffset(pumpStroke);
+      // Left hand sits slightly farther forward on the shotgun pump and slides back (+Z) with it
+      leftArm.position.set(0, -0.012, -0.045 + pumpStroke * 0.088);
+    } else if (currentWeaponId === 'full_auto_carbine') {
+      leftArm.position.set(0, -0.006, -0.018);
     } else {
       leftArm.position.set(0, 0, 0);
+    }
+
+    // Drive native kit weapon LEDs (green->yellow->red ammo, rainbow reload swirl), bolt/slide, glow & flash
+    if (kitRig) {
+      const flashFrac = flashTimer > 0 ? flashTimer / Math.max(0.001, flashDuration) : 0;
+      kitRig.setMuzzleFlash(flashFrac);
+      kitRig.setTriggerPull(triggerImpulse);
+      kitRig.setFireGlow(fireHeat);
+      if (currentWeaponId !== 'pump_shotgun') {
+        kitRig.setSlideOffset(ammoByWeapon[currentWeaponId] === 0 && reloadTimer <= 0 ? 0.064 : slideKick);
+      } else {
+        kitRig.setSlideOffset(slideKick);
+      }
+      if (reloadTimer > 0) {
+        const magEnv = Math.sin(reloadU * Math.PI);
+        kitRig.setReloadMagOffset(-0.045 * magEnv, -0.18 * magEnv, -0.04 * magEnv, 0.25 * magEnv, 0);
+      } else {
+        kitRig.setReloadMagOffset(0, 0, 0, 0, 0);
+      }
+      kitRig.updateLeds(ammoByWeapon[currentWeaponId], spec.magazineSize, reloadTimer > 0, elapsed);
     }
 
     const recoilPitch =
@@ -455,6 +503,9 @@ export function createFpsWeaponView(
     dispose: () => {
       if (typeof window !== 'undefined') {
         window.removeEventListener('keydown', onKeyDown);
+      }
+      for (const id of SHARED_WEAPON_IDS) {
+        slots[id]?.kitRig?.dispose();
       }
       camera.remove(viewRoot);
     },

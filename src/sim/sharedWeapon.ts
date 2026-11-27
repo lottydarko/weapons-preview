@@ -2,6 +2,13 @@ import * as THREE from 'three';
 import { CollisionWorld, getRoadElevationAt, getTerrainHeight } from './mapData';
 import { FpsRayTarget } from './fpsBridge';
 import { worldEventBus } from './worldEventBus';
+import {
+  buildKitWeaponRig,
+  type KitWeaponBuildOptions,
+  type NormalizedKitWeaponRig,
+} from './kitWeapons';
+
+export type { KitWeaponBuildOptions, NormalizedKitWeaponRig };
 
 /**
  * Shared Weapon Module (Standing Law: one definition — model, behavior, stats —
@@ -102,231 +109,32 @@ export function getSharedWeaponSpec(weaponId: SharedWeaponId = 'service_carbine'
   return SHARED_WEAPON_SPECS[weaponId] ?? SHARED_WEAPON_SPECS.service_carbine;
 }
 
-let _gunMetalMat: THREE.MeshStandardMaterial | null = null;
-let _polymerMat: THREE.MeshStandardMaterial | null = null;
-let _steelBarrelMat: THREE.MeshStandardMaterial | null = null;
-
-function getSharedWeaponMaterials() {
-  if (!_gunMetalMat) {
-    _gunMetalMat = new THREE.MeshStandardMaterial({
-      color: '#222831',
-      roughness: 0.42,
-      metalness: 0.78,
-    });
-    _polymerMat = new THREE.MeshStandardMaterial({
-      color: '#13161b',
-      roughness: 0.72,
-      metalness: 0.16,
-    });
-    _steelBarrelMat = new THREE.MeshStandardMaterial({
-      color: '#39414d',
-      roughness: 0.34,
-      metalness: 0.88,
-    });
-  }
-  return {
-    gunMetal: _gunMetalMat,
-    polymer: _polymerMat!,
-    steel: _steelBarrelMat!,
-  };
-}
-
-function buildCarbineFamilyMesh(fullAuto: boolean): THREE.Group {
-  const { gunMetal, polymer, steel } = getSharedWeaponMaterials();
-  const gun = new THREE.Group();
-  gun.name = fullAuto ? 'SharedFullAutoCarbine' : 'SharedServiceCarbine';
-
-  // Upper & lower receiver (same receiver family for Service & Full-Auto carbines)
-  const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.046, 0.078, 0.28), gunMetal);
-  receiver.position.set(0, 0.032, 0.06);
-  gun.add(receiver);
-
-  // Top accessory rail
-  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.026, 0.014, 0.24), steel);
-  rail.position.set(0, 0.076, 0.07);
-  gun.add(rail);
-
-  // Rear iron / reflex sight housing
-  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.024, 0.044), polymer);
-  sight.position.set(0, 0.092, 0.01);
-  gun.add(sight);
-
-  // Pistol grip anchored at (0, 0, 0)
-  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.098, 0.044), polymer);
-  grip.position.set(0, -0.038, -0.016);
-  grip.rotation.x = 0.24;
-  gun.add(grip);
-
-  // Curved box magazine (extended 40-round mag on Full-Auto variation)
-  const mag = new THREE.Mesh(
-    new THREE.BoxGeometry(fullAuto ? 0.032 : 0.03, fullAuto ? 0.215 : 0.145, fullAuto ? 0.058 : 0.056),
-    polymer
-  );
-  mag.name = 'MagazineMesh';
-  mag.position.set(0, fullAuto ? -0.095 : -0.062, fullAuto ? 0.112 : 0.105);
-  mag.rotation.x = fullAuto ? -0.2 : -0.14;
-  gun.add(mag);
-
-  if (fullAuto) {
-    // Extended magazine baseplate lip for clear silhouette readability
-    const magFoot = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.018, 0.064), gunMetal);
-    magFoot.position.set(0, -0.106, 0.002);
-    mag.add(magFoot);
-  }
-
-  // Folding stock
-  const stockBar = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.036, 0.22), polymer);
-  stockBar.position.set(0, 0.028, -0.17);
-  gun.add(stockBar);
-  const buttPad = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.098, 0.03), polymer);
-  buttPad.position.set(0, 0.012, -0.275);
-  gun.add(buttPad);
-
-  // Handguard + vented shroud (slightly heavier heat shroud on full-auto variation)
-  const handguard = new THREE.Mesh(
-    new THREE.BoxGeometry(fullAuto ? 0.05 : 0.044, fullAuto ? 0.064 : 0.058, fullAuto ? 0.24 : 0.22),
-    polymer
-  );
-  handguard.position.set(0, 0.034, fullAuto ? 0.30 : 0.29);
-  gun.add(handguard);
-
-  if (fullAuto) {
-    // Upper cooling shroud rib on sustained-fire barrel
-    const shroud = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.014, 0.20), steel);
-    shroud.position.set(0, 0.069, 0.30);
-    gun.add(shroud);
-  }
-
-  // Barrel + flash suppressor / compensator
-  const barrelLen = fullAuto ? 0.24 : 0.22;
-  const barrel = new THREE.Mesh(
-    new THREE.CylinderGeometry(fullAuto ? 0.013 : 0.011, fullAuto ? 0.014 : 0.012, barrelLen, 8),
-    steel
-  );
-  barrel.rotation.x = Math.PI * 0.5;
-  barrel.position.set(0, 0.042, fullAuto ? 0.50 : 0.48);
-  gun.add(barrel);
-
-  const muzzleBrake = new THREE.Mesh(
-    new THREE.CylinderGeometry(fullAuto ? 0.018 : 0.015, fullAuto ? 0.016 : 0.014, fullAuto ? 0.056 : 0.046, 8),
-    gunMetal
-  );
-  muzzleBrake.rotation.x = Math.PI * 0.5;
-  muzzleBrake.position.set(0, 0.042, fullAuto ? 0.625 : 0.595);
-  gun.add(muzzleBrake);
-
-  // Front sight post
-  const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.014, 0.024, 0.016), steel);
-  frontSight.position.set(0, 0.068, fullAuto ? 0.44 : 0.42);
-  gun.add(frontSight);
-
-  // Muzzle anchor node for flash & tracer alignment
-  const muzzleAnchor = new THREE.Object3D();
-  muzzleAnchor.name = 'MuzzleAnchor';
-  muzzleAnchor.position.set(0, 0.042, fullAuto ? 0.658 : 0.625);
-  gun.add(muzzleAnchor);
-
-  return gun;
-}
-
-function buildPumpShotgunMesh(): THREE.Group {
-  const { gunMetal, polymer, steel } = getSharedWeaponMaterials();
-  const gun = new THREE.Group();
-  gun.name = 'SharedPumpShotgun';
-
-  // Heavy tactical shotgun receiver (same low-poly procedural build style)
-  const receiver = new THREE.Mesh(new THREE.BoxGeometry(0.052, 0.08, 0.27), gunMetal);
-  receiver.position.set(0, 0.032, 0.055);
-  gun.add(receiver);
-
-  // Top ghost-ring rail + rear sight
-  const rail = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.012, 0.21), steel);
-  rail.position.set(0, 0.077, 0.058);
-  gun.add(rail);
-
-  const sight = new THREE.Mesh(new THREE.BoxGeometry(0.028, 0.022, 0.036), polymer);
-  sight.position.set(0, 0.09, 0.008);
-  gun.add(sight);
-
-  // Ejection port recess accent on receiver right side
-  const port = new THREE.Mesh(new THREE.BoxGeometry(0.006, 0.026, 0.078), steel);
-  port.position.set(0.025, 0.042, 0.072);
-  gun.add(port);
-
-  // Combat grip anchored at (0, 0, 0) + sloped buttstock
-  const grip = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.096, 0.046), polymer);
-  grip.position.set(0, -0.036, -0.016);
-  grip.rotation.x = 0.28;
-  gun.add(grip);
-
-  const stockNeck = new THREE.Mesh(new THREE.BoxGeometry(0.036, 0.056, 0.22), polymer);
-  stockNeck.position.set(0, 0.012, -0.17);
-  stockNeck.rotation.x = 0.14;
-  gun.add(stockNeck);
-
-  const buttPad = new THREE.Mesh(new THREE.BoxGeometry(0.042, 0.114, 0.034), polymer);
-  buttPad.position.set(0, -0.008, -0.28);
-  gun.add(buttPad);
-
-  // Heavy smoothbore 12ga barrel
-  const barrel = new THREE.Mesh(new THREE.CylinderGeometry(0.0155, 0.0165, 0.44, 8), steel);
-  barrel.rotation.x = Math.PI * 0.5;
-  barrel.position.set(0, 0.052, 0.405);
-  gun.add(barrel);
-
-  // Under-barrel 6-shell tubular magazine
-  const magTube = new THREE.Mesh(new THREE.CylinderGeometry(0.0135, 0.0135, 0.39, 8), gunMetal);
-  magTube.rotation.x = Math.PI * 0.5;
-  magTube.position.set(0, 0.021, 0.38);
-  gun.add(magTube);
-
-  // Front barrel-to-tube clamp + front bead sight
-  const clamp = new THREE.Mesh(new THREE.BoxGeometry(0.034, 0.056, 0.024), gunMetal);
-  clamp.position.set(0, 0.036, 0.54);
-  gun.add(clamp);
-
-  const frontSight = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.02, 0.014), steel);
-  frontSight.position.set(0, 0.072, 0.59);
-  gun.add(frontSight);
-
-  // Sliding ribbed pump forend (animated back & forward along Z coupled to 0.9 Hz shot cycle)
-  const pumpForend = new THREE.Group();
-  pumpForend.name = 'PumpForend';
-  pumpForend.position.set(0, 0.018, 0.31);
-  const forendBody = new THREE.Mesh(new THREE.BoxGeometry(0.054, 0.052, 0.175), polymer);
-  pumpForend.add(forendBody);
-  for (let r = -2; r <= 2; r++) {
-    const rib = new THREE.Mesh(new THREE.BoxGeometry(0.058, 0.044, 0.012), gunMetal);
-    rib.position.set(0, -0.002, r * 0.028);
-    pumpForend.add(rib);
-  }
-  gun.add(pumpForend);
-
-  // Muzzle anchor node for flash & pellet tracers
-  const muzzleAnchor = new THREE.Object3D();
-  muzzleAnchor.name = 'MuzzleAnchor';
-  muzzleAnchor.position.set(0, 0.052, 0.635);
-  gun.add(muzzleAnchor);
-
-  return gun;
-}
-
 /**
  * Builds a canonical shared weapon mesh (oriented along +Z forward, grip near origin).
- * Used identically by both the player FPS viewmodel and armed NPCs (cloned to matte black for enemies).
+ * Uses exact high-craftsmanship kit weapon silhouettes (AK-74M / PP-41 Drum / VX-9 Shotgun)
+ * for both the player FPS viewmodel and black enemy variations.
  */
 export function createSharedWeaponMesh(
   scale = 1.0,
-  weaponId: SharedWeaponId = 'service_carbine'
+  weaponId: SharedWeaponId = 'service_carbine',
+  options: KitWeaponBuildOptions = {}
 ): THREE.Group {
-  let gun: THREE.Group;
-  if (weaponId === 'full_auto_carbine') {
-    gun = buildCarbineFamilyMesh(true);
-  } else if (weaponId === 'pump_shotgun') {
-    gun = buildPumpShotgunMesh();
-  } else {
-    gun = buildCarbineFamilyMesh(false);
-  }
+  const kitRig = buildKitWeaponRig(weaponId, options);
+  const gun = kitRig.normalizedRoot;
+  gun.userData.kitRig = kitRig;
+  gun.userData.weaponId = weaponId;
+
+  // Pre-compute resting handguard local position in normalizedRoot (pre-outer-scale) space
+  // alignGroup has rotation.y = Math.PI, scale = 1.08, position = (0, 0.012, 0.026)
+  const hg = kitRig.handguardAnchor.position;
+  gun.userData.handguardLocalPos = new THREE.Vector3(
+    -hg.x * 1.08,
+    hg.y * 1.08 + 0.012,
+    -hg.z * 1.08 + 0.026
+  );
+
+  // Default flashlight off unless explicitly switched on so bright courtyard stays clean
+  kitRig.setFlashlightOn(false);
 
   if (scale !== 1.0) {
     gun.scale.setScalar(scale);
@@ -395,19 +203,12 @@ export class SharedWeaponFxPool {
     }
   }
 
-  public spawnShot(start: THREE.Vector3, end: THREE.Vector3, withFlash = true): void {
+  public spawnShot(start: THREE.Vector3, _end: THREE.Vector3, withFlash = true): void {
     const entry = this.pool[this.cursor];
     this.cursor = (this.cursor + 1) % this.pool.length;
 
-    const dx = end.x - start.x;
-    const dy = end.y - start.y;
-    const dz = end.z - start.z;
-    const len = Math.max(0.25, Math.hypot(dx, dy, dz));
-
-    entry.mesh.position.set((start.x + end.x) * 0.5, (start.y + end.y) * 0.5, (start.z + end.z) * 0.5);
-    entry.mesh.lookAt(end);
-    entry.mesh.scale.set(1, 1, Math.min(len, 18));
-    entry.mesh.visible = true;
+    // Standing Law (WEAPONS-ADDENDUM-flash-led §0.5): NO visible bullet or tracer lines for anyone.
+    entry.mesh.visible = false;
 
     if (withFlash) {
       entry.flash.position.copy(start);
