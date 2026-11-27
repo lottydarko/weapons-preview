@@ -11,6 +11,9 @@ NPCs don't only move and shoot — they can come FOR the player, physically. A p
 - **POINT / BECKON / HANDS-UP** — the communicative set: accusation point, come-here, surrender palms (citizens under a gun use these too).
 - **TALK-AT** — face the player and hold the conversation distance for dialogue beats (the sleuth questions are delivered from here).
 
+## The cast (Lotty, Nov 27, 2026)
+His words: "only other people with weapons besides strong citizens." Physical player-interaction belongs to exactly two groups: **people with weapons** (enemies and sleuths — the armed classes) and **strong citizens** (the fight-back temperament from the civilian system — unarmed but physical: they shove back, grapple, block a door). Ordinary citizens never perform this set; they comply, flee, or freeze. That is why the set is proven in the weapons preview: one bench prototypes both casts.
+
 ## Rules
 - Interactions are COMMITTED: once an NPC starts an approach, they finish it unless the player breaks line/range hard — no half-approaches that evaporate.
 - The tap is a THRESHOLD animation: it only exists where a system fires it (sleuth grab, botherer escalation, story beats) — citizens don't tap strangers at random.
