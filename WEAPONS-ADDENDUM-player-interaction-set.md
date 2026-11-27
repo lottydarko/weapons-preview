@@ -14,6 +14,17 @@ NPCs don't only move and shoot — they can come FOR the player, physically. A p
 ## The cast (Lotty, Nov 27, 2026)
 His words: "only other people with weapons besides strong citizens." Physical player-interaction belongs to exactly two groups: **people with weapons** (enemies and sleuths — the armed classes) and **strong citizens** (the fight-back temperament from the civilian system — unarmed but physical: they shove back, grapple, block a door). Ordinary citizens never perform this set; they comply, flee, or freeze. That is why the set is proven in the weapons preview: one bench prototypes both casts.
 
+## INSTIGATION FUNCTIONS (Lotty, Nov 27, 2026)
+His words: "criminals have weapons too and they walk differently and interact differently so a different type of instigation function is activated."
+
+Every actor class carries its own INSTIGATION FUNCTION — the trigger logic that starts an encounter — plus the gait and interaction style that telegraph it:
+
+- **SLEUTHS — instigated by the SYSTEM.** Surveillance-driven: hidden heat + tail duration. They come for you on orders. Gait: civilian-perfect; interaction: the questions, then the tap.
+- **CRIMINALS — instigated by OPPORTUNITY.** Appetite-driven: temperament roll + a vulnerability read (player alone, dark district, flashing value, outnumbered). This is the civilian system's bother → rob → violence chain wearing its own trigger. Gait: the gang profile — restless, pack drift toward a leader; interaction: shove, demand, surround.
+- **POLICE / GUARDS — instigated by LAW.** Evidence-driven: detection ramp, witnessed crime, checkpoint logic. Gait: the police profile — squared, scanning; interaction: announced, procedural, hands visible.
+
+Same player, three different reasons a stranger crosses the street — and the walk tells you which function fired before a word is spoken. (Trigger logic itself is behavior-lab scope; the preview proves the gaits and interactions that express it.)
+
 ## Rules
 - Interactions are COMMITTED: once an NPC starts an approach, they finish it unless the player breaks line/range hard — no half-approaches that evaporate.
 - The tap is a THRESHOLD animation: it only exists where a system fires it (sleuth grab, botherer escalation, story beats) — citizens don't tap strangers at random.
