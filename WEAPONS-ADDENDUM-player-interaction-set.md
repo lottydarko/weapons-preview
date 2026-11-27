@@ -14,6 +14,9 @@ NPCs don't only move and shoot — they can come FOR the player, physically. A p
 ## The cast (Lotty, Nov 27, 2026)
 His words: "only other people with weapons besides strong citizens." Physical player-interaction belongs to exactly two groups: **people with weapons** (enemies and sleuths — the armed classes) and **strong citizens** (the fight-back temperament from the civilian system — unarmed but physical: they shove back, grapple, block a door). Ordinary citizens never perform this set; they comply, flee, or freeze. That is why the set is proven in the weapons preview: one bench prototypes both casts.
 
+## WOMEN'S CASTING (Lotty, Nov 27, 2026 — full law in the civilian design doc)
+No strong-citizen women in the physical cast. Women's defense = pepper spray (sometimes carried; non-lethal robbery-ender). The one armed woman: leather class + pistol, rare — and those are **REBEL GIRLS**, a rebel underground presence in Kaluga.
+
 ## INSTIGATION FUNCTIONS (Lotty, Nov 27, 2026)
 His words: "criminals have weapons too and they walk differently and interact differently so a different type of instigation function is activated."
 
